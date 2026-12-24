@@ -16,6 +16,7 @@ public sealed partial class OutboxDispatcher(
     IEventPublisher publisher,
     IOptions<OutboxOptions> options,
     TimeProvider clock,
+    IHostEnvironment environment,
     ILogger<OutboxDispatcher> logger) : BackgroundService
 {
     private readonly Guid _instanceId = Guid.NewGuid();
@@ -29,11 +30,29 @@ public sealed partial class OutboxDispatcher(
     [LoggerMessage(Level = LogLevel.Error, Message = "Outbox message {MessageId} moved to Failed after {Attempts} attempts")]
     private partial void LogGaveUp(Guid messageId, int attempts);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Outbox:TestOnlyDelayAfterPublishMs is {DelayMs} but is ignored because the environment is {EnvironmentName}, not Development")]
+    private partial void LogTestDelayIgnored(int delayMs, string environmentName);
+
     [LoggerMessage(Level = LogLevel.Error, Message = "Outbox dispatch iteration failed")]
     private partial void LogIterationFailed(Exception ex);
 
+    /// <summary>The test-only delay applies only in Development; elsewhere it is ignored.</summary>
+    private int TestDelayMs
+    {
+        get
+        {
+            var delay = options.Value.TestOnlyDelayAfterPublishMs;
+            return delay > 0 && environment.IsDevelopment() ? delay : 0;
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (options.Value.TestOnlyDelayAfterPublishMs > 0 && !environment.IsDevelopment())
+        {
+            LogTestDelayIgnored(options.Value.TestOnlyDelayAfterPublishMs, environment.EnvironmentName);
+        }
+
         LogStarted(_instanceId);
         var interval = TimeSpan.FromMilliseconds(options.Value.PollIntervalMs);
         while (!stoppingToken.IsCancellationRequested)
@@ -79,11 +98,11 @@ public sealed partial class OutboxDispatcher(
             try
             {
                 await publisher.PublishAsync(new OutgoingEvent(m.Id, m.Type, m.RoutingKey, m.Payload, m.OccurredAt), ct);
-                if (o.TestOnlyDelayAfterPublishMs > 0)
+                if (TestDelayMs > 0)
                 {
                     // Test-only window: lets a test kill this process after the broker confirmed the
                     // message and before the row is marked published. Default is 0 (no delay).
-                    await Task.Delay(TimeSpan.FromMilliseconds(o.TestOnlyDelayAfterPublishMs), clock, ct);
+                    await Task.Delay(TimeSpan.FromMilliseconds(TestDelayMs), clock, ct);
                 }
 
                 m.Status = OutboxStatus.Published;

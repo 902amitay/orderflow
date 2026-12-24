@@ -88,12 +88,12 @@ If Docker is not available, run the unit tests only with the filter above.
 
 ### What the failure tests do
 
-- **Relay crash**: the API runs as a separate process. A test-only setting, `Outbox:TestOnlyDelayAfterPublishMs` (default 0), keeps the relay between the publisher confirm and marking the row. The test kills that process with SIGKILL in this window, then starts the API again. The kill is real; the delay only widens the window so the kill lands there.
+- **Relay crash**: the API runs as a separate process. A test-only setting, `Outbox:TestOnlyDelayAfterPublishMs` (default 0), keeps the relay between the publisher confirm and marking the row. The setting is honored only in the Development environment and ignored with a warning elsewhere. The test kills that process with SIGKILL in this window, then starts the API again. The kill is real; the delay only widens the window so the kill lands there.
 - **Broker down**: the test stops a dedicated RabbitMQ container, places an order, and starts the same container again.
 
 ### Docker Compose on some hosts
 
-`docker compose up --build` uses the default Compose bridge network. On hosts where a firewall drops forwarded traffic between containers on new bridge networks, the API and consumer cannot reach PostgreSQL. This is a host configuration issue, not a Compose file issue. See [docs/design.md](docs/design.md#docker-compose-networking).
+`docker compose up --build` uses the default Compose bridge network. `docker compose up --wait` waits until the API and consumer accept connections on their HTTP port, because both apply migrations before they start listening. On one development machine, a host firewall drops forwarded traffic between containers on new bridge networks, so the API and consumer cannot reach PostgreSQL there. That failure is specific to that machine, not a Compose problem. See [docs/design.md](docs/design.md#docker-compose-networking).
 
 ## Configuration
 

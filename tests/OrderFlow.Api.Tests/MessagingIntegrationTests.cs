@@ -207,6 +207,31 @@ public class MessagingIntegrationTests
 
     [Trait("Category", "Integration")]
     [Fact]
+    public async Task Test_only_publish_delay_is_ignored_outside_development_and_logged_as_warning()
+    {
+        var cs = await Infra.CreateDatabaseAsync();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var env = TopologyEnv(suffix);
+        env["ASPNETCORE_ENVIRONMENT"] = "Production";
+        env["Outbox__TestOnlyDelayAfterPublishMs"] = "20000";
+        await using var api = await ApiProcess.StartAsync(cs, Infra.RabbitMq, env);
+        using var client = api.CreateClient();
+        var orderId = await PlaceAsync(client, "m-delay-prod");
+
+        // With the delay honored, the row would stay Pending for 20 seconds.
+        var published = await EventuallyAsync(async () =>
+        {
+            await using var db = Infra.OpenDb(cs);
+            return await db.OutboxMessages.AsNoTracking().FirstOrDefaultAsync(m => m.AggregateId == orderId && m.Status == OutboxStatus.Published);
+        }, TimeSpan.FromSeconds(10));
+        Assert.NotNull(published);
+        Assert.True(
+            await EventuallyTrueAsync(() => Task.FromResult(api.Output.Contains("Outbox:TestOnlyDelayAfterPublishMs is 20000 but is ignored", StringComparison.Ordinal)), TimeSpan.FromSeconds(5)),
+            "no warning about the ignored delay:" + Environment.NewLine + api.Output);
+    }
+
+    [Trait("Category", "Integration")]
+    [Fact]
     public async Task Broker_container_stopped_order_is_accepted_then_published_after_broker_starts_again()
     {
         var cs = await Infra.CreateDatabaseAsync();

@@ -167,10 +167,10 @@ Implemented in this scaffold:
 Partial or different from the spec:
 
 - Integration tests use Testcontainers to start PostgreSQL and RabbitMQ. They need Docker.
-- The relay crash test kills a separate API process with SIGKILL. A test-only delay (`Outbox:TestOnlyDelayAfterPublishMs`, default 0) widens the window between the publisher confirm and marking the row, so the kill lands there.
+- The relay crash test kills a separate API process with SIGKILL. A test-only delay (`Outbox:TestOnlyDelayAfterPublishMs`, default 0) widens the window between the publisher confirm and marking the row, so the kill lands there. The delay is honored only in the Development environment; outside it, the delay is ignored and a warning is logged.
 - The broker-down test stops a dedicated RabbitMQ container and starts it again on the same host port.
 - Failed outbox rows are visible through a health check; there are no metrics.
-- CI exists as a draft and has not run on GitHub, because no repository exists.
+- CI runs on GitHub for pushes to main and for pull requests.
 
 Planned:
 
@@ -182,7 +182,7 @@ Planned:
 
 ## Docker Compose networking
 
-`compose.yaml` puts PostgreSQL, RabbitMQ, the API and the consumer on the default Compose bridge network and uses service names (`postgres`, `rabbitmq`). This is the intended setup and the one CI uses.
+`compose.yaml` puts PostgreSQL, RabbitMQ, the API and the consumer on the default Compose bridge network and uses service names (`postgres`, `rabbitmq`). This is the intended setup and the one CI uses. The API and consumer have health checks that succeed once their HTTP port accepts connections, so `docker compose up --wait` returns only after both are listening.
 
 On one development machine, containers on a newly created bridge network could not reach each other. Evidence collected there, without changing any firewall rule:
 
