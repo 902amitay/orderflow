@@ -1,0 +1,74 @@
+@host = http://localhost:5080
+# Set only if Auth__ApiKey is configured.
+@apiKey =
+
+### Place an order
+# @name place
+POST {{host}}/orders
+Content-Type: application/json
+Idempotency-Key: demo-key-001
+
+{
+  "accountId": "ACC-1",
+  "instrument": "ABC",
+  "side": "Buy",
+  "quantity": 10,
+  "price": 12.5
+}
+
+### Retry with the same key and the same payload: same 201 response, header Idempotent-Replayed: true
+POST {{host}}/orders
+Content-Type: application/json
+Idempotency-Key: demo-key-001
+
+{
+  "accountId": "ACC-1",
+  "instrument": "ABC",
+  "side": "Buy",
+  "quantity": 10,
+  "price": 12.5
+}
+
+### Same key with a different payload: 422
+POST {{host}}/orders
+Content-Type: application/json
+Idempotency-Key: demo-key-001
+
+{
+  "accountId": "ACC-1",
+  "instrument": "ABC",
+  "side": "Buy",
+  "quantity": 11,
+  "price": 12.5
+}
+
+### Missing Idempotency-Key: 400
+POST {{host}}/orders
+Content-Type: application/json
+
+{
+  "accountId": "ACC-1",
+  "instrument": "ABC",
+  "side": "Sell",
+  "quantity": 3,
+  "price": 12.5
+}
+
+### Get the order
+GET {{host}}/orders/{{place.response.body.$.id}}
+
+### Cancel the order
+POST {{host}}/orders/{{place.response.body.$.id}}/cancel
+Idempotency-Key: demo-cancel-001
+
+### Health
+GET {{host}}/health/ready
+
+### Outbox health (Degraded when rows are in the Failed state)
+GET {{host}}/health/outbox
+
+### OpenAPI document
+GET {{host}}/openapi/v1.json
+
+### Positions kept by the consumer
+GET http://localhost:5081/positions/ACC-1
