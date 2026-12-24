@@ -7,7 +7,7 @@ RUN dotnet restore src/OrderFlow.Consumer/OrderFlow.Consumer.csproj
 COPY src/OrderFlow.Consumer/ src/OrderFlow.Consumer/
 RUN dotnet publish src/OrderFlow.Consumer/OrderFlow.Consumer.csproj -c Release -o /app --no-restore
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 USER $APP_UID
