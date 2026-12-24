@@ -85,25 +85,38 @@ jobs:
           docker compose up --build -d --wait
       - name: Place, retry and cancel an order
         run: |
+          set -euo pipefail
+          api=localhost:${API_PORT:-5080}
+          consumer=localhost:${CONSUMER_PORT:-5081}
+          diagnostics() {
+            status=$?
+            echo "::group::Compose smoke diagnostics (exit $status)"
+            docker compose ps -a || true
+            docker compose logs --no-color --timestamps api consumer || true
+            echo "::endgroup::"
+            exit "$status"
+          }
+          trap diagnostics ERR
+
           body='{"accountId":"ACC-CI","instrument":"ABC","side":"Buy","quantity":10,"price":12.5}'
-          code=$(curl -s -o /tmp/o1.json -w '%{http_code}' -X POST localhost:5080/orders -H 'Content-Type: application/json' -H 'Idempotency-Key: ci-1' -d "$body")
+          code=$(curl -sS -o /tmp/o1.json -w '%{http_code}' -X POST $api/orders -H 'Content-Type: application/json' -H 'Idempotency-Key: ci-1' -d "$body")
           test "$code" = "201"
-          curl -s -D /tmp/h2.txt -o /tmp/o2.json -X POST localhost:5080/orders -H 'Content-Type: application/json' -H 'Idempotency-Key: ci-1' -d "$body"
+          curl -sS -D /tmp/h2.txt -o /tmp/o2.json -X POST $api/orders -H 'Content-Type: application/json' -H 'Idempotency-Key: ci-1' -d "$body"
           grep -qi '^idempotent-replayed: true' /tmp/h2.txt
           cmp /tmp/o1.json /tmp/o2.json
           id=$(python3 -c "import json; print(json.load(open('/tmp/o1.json'))['id'])")
           for i in $(seq 1 30); do
-            curl -sf localhost:5081/positions/ACC-CI | grep -q '"netQuantity":10' && break
+            curl -sf $consumer/positions/ACC-CI | grep -q '"netQuantity":10' && break
             sleep 1
           done
-          curl -sf localhost:5081/positions/ACC-CI | grep '"netQuantity":10'
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:5080/orders/$id/cancel -H 'Idempotency-Key: ci-2')
+          curl -sfS $consumer/positions/ACC-CI | grep '"netQuantity":10'
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST $api/orders/$id/cancel -H 'Idempotency-Key: ci-2')
           test "$code" = "200"
           for i in $(seq 1 30); do
-            curl -sf localhost:5081/positions/ACC-CI | grep -q '"netQuantity":0' && break
+            curl -sf $consumer/positions/ACC-CI | grep -q '"netQuantity":0' && break
             sleep 1
           done
-          curl -sf localhost:5081/positions/ACC-CI | grep '"netQuantity":0'
+          curl -sfS $consumer/positions/ACC-CI | grep '"netQuantity":0'
       - name: Logs on failure
         if: failure()
         run: docker compose logs

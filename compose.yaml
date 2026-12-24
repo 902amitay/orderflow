@@ -46,6 +46,14 @@ services:
       Idempotency__RetentionHours: ${IDEMPOTENCY_RETENTION_HOURS:-24}
     ports:
       - "127.0.0.1:${API_PORT:-5080}:8080"
+    healthcheck:
+      # The API applies migrations before it listens, so "running" is not "ready".
+      # The runtime image has bash but no curl; /dev/tcp checks that the port accepts connections.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
     depends_on:
       postgres:
         condition: service_healthy
@@ -64,6 +72,14 @@ services:
       Database__MigrateOnStartup: "true"
     ports:
       - "127.0.0.1:${CONSUMER_PORT:-5081}:8080"
+    healthcheck:
+      # The consumer applies migrations before it listens, so "running" is not "ready".
+      # The runtime image has bash but no curl; /dev/tcp checks that the port accepts connections.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
     depends_on:
       postgres:
         condition: service_healthy
