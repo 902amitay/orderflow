@@ -49,7 +49,7 @@ jobs:
           fi
 
   integration:
-    name: Integration (Testcontainers: PostgreSQL + RabbitMQ)
+    name: "Integration (Testcontainers: PostgreSQL + RabbitMQ)"
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
