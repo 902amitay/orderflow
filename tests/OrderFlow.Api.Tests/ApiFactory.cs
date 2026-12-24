@@ -1,7 +1,6 @@
 extern alias consumer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
 using OrderFlow.Api.Messaging;
 
 namespace OrderFlow.Api.Tests;
@@ -14,7 +13,6 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     public string? RabbitMqUri { get; init; }
     public int LeaseSeconds { get; init; } = 60;
     public int RetentionHours { get; init; } = 24;
-    public IOutboxCrashPoint? CrashPoint { get; init; }
     public string Suffix { get; init; } = Guid.NewGuid().ToString("N")[..8];
 
     public string Exchange => $"orderflow.test.{Suffix}";
@@ -26,7 +24,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     {
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:OrderFlow", ConnectionString);
-        builder.UseSetting("RabbitMQ:Uri", RabbitMqUri ?? Infra.RabbitMq ?? "amqp://127.0.0.1:1/");
+        builder.UseSetting("RabbitMQ:Uri", RabbitMqUri ?? Infra.RabbitMq);
         builder.UseSetting("RabbitMQ:Exchange", Exchange);
         builder.UseSetting("RabbitMQ:ConsumerQueue", Queue);
         builder.UseSetting("RabbitMQ:DeadLetterExchange", Dlx);
@@ -43,10 +41,6 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             builder.UseSetting("Auth:ApiKey", ApiKey);
         }
 
-        if (CrashPoint is not null)
-        {
-            builder.ConfigureServices(s => s.AddSingleton(CrashPoint));
-        }
     }
 
     public HttpClient CreateAuthorizedClient()
@@ -70,7 +64,7 @@ public sealed class ConsumerFactory : WebApplicationFactory<consumer::OrderFlow.
     {
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:OrderFlow", ConnectionString);
-        builder.UseSetting("RabbitMQ:Uri", Infra.RabbitMq ?? "amqp://127.0.0.1:1/");
+        builder.UseSetting("RabbitMQ:Uri", Infra.RabbitMq);
         builder.UseSetting("RabbitMQ:Exchange", $"orderflow.test.{Suffix}");
         builder.UseSetting("RabbitMQ:ConsumerQueue", $"orderflow.test.{Suffix}.q");
         builder.UseSetting("RabbitMQ:DeadLetterExchange", $"orderflow.test.{Suffix}.dlx");

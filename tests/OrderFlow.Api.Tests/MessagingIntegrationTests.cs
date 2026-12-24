@@ -1,4 +1,5 @@
 extern alias consumer;
+using Testcontainers.RabbitMq;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -11,8 +12,22 @@ using RabbitMQ.Client;
 
 namespace OrderFlow.Api.Tests;
 
+[Collection(ContainersGroup.Name)]
 public class MessagingIntegrationTests
 {
+    /// <summary>Exchange and queue names unique to one test, for API and consumer processes.</summary>
+    internal static Dictionary<string, string> TopologyEnv(string suffix) => new()
+    {
+        ["RabbitMQ__Exchange"] = $"orderflow.test.{suffix}",
+        ["RabbitMQ__ConsumerQueue"] = $"orderflow.test.{suffix}.q",
+        ["RabbitMQ__DeadLetterExchange"] = $"orderflow.test.{suffix}.dlx",
+        ["RabbitMQ__DeadLetterQueue"] = $"orderflow.test.{suffix}.dlq",
+        ["Outbox__PollIntervalMs"] = "200",
+        ["Outbox__BaseRetryDelayMs"] = "200",
+        ["Outbox__PublishTimeoutSeconds"] = "3",
+        ["Consumer__PollIntervalMs"] = "100",
+    };
+
     private const string Body = """
         {"accountId":"ACC-9","instrument":"XYZ","side":"Buy","quantity":4,"price":2.5}
         """;
@@ -68,13 +83,12 @@ public class MessagingIntegrationTests
     }
 
     private static async Task<IConnection> ConnectAsync() =>
-        await new ConnectionFactory { Uri = new Uri(Infra.RabbitMq!) }.CreateConnectionAsync();
+        await new ConnectionFactory { Uri = new Uri(Infra.RabbitMq) }.CreateConnectionAsync();
 
     [Trait("Category", "Integration")]
     [Fact]
     public async Task Order_flows_from_api_through_outbox_and_rabbitmq_to_the_position_consumer()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         await using var api = new ApiFactory { ConnectionString = cs };
         await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = api.Suffix };
@@ -99,7 +113,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Relay_stopped_then_order_placed_then_relay_started_event_arrives()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         var suffix = Guid.NewGuid().ToString("N")[..8];
         Guid orderId;
@@ -125,63 +138,101 @@ public class MessagingIntegrationTests
 
     [Trait("Category", "Integration")]
     [Fact]
-    public async Task Relay_crash_after_publish_before_marking_redelivers_and_consumer_applies_once()
+    public async Task Relay_process_killed_after_publish_before_marking_redelivers_and_consumer_applies_once()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
-        var crash = new CrashOnce();
         var suffix = Guid.NewGuid().ToString("N")[..8];
+        var topology = TopologyEnv(suffix);
 
-        await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = suffix };
-        _ = consumer.CreateClient();
+        await using var consumer = new ConsumerProcess();
+        await consumer.StartAsync(cs, Infra.RabbitMq, topology);
 
         Guid orderId;
-        await using (var crashing = new ApiFactory { ConnectionString = cs, Suffix = suffix, CrashPoint = crash, LeaseSeconds = 5 })
+        Guid messageId;
+        // The API runs as a separate process. A test-only delay keeps it between the publisher confirm
+        // and marking the row, so the kill lands in that window.
+        var crashing = TopologyEnv(suffix);
+        crashing["Outbox__TestOnlyDelayAfterPublishMs"] = "20000";
+        crashing["Outbox__LeaseSeconds"] = "5";
+        await using (var api = await ApiProcess.StartAsync(cs, Infra.RabbitMq, crashing))
         {
-            using var client = crashing.CreateAuthorizedClient();
+            using var client = api.CreateClient();
             orderId = await PlaceAsync(client, "m-crash");
-            Assert.True(await EventuallyTrueAsync(() => Task.FromResult(crash.Count >= 1), TimeSpan.FromSeconds(30)));
+
+            // The consumer applied the event, so the broker confirmed it to the relay.
+            Assert.True(await EventuallyTrueAsync(async () => await PositionAsync(cs, "ACC-9", "XYZ") == 4m, TimeSpan.FromSeconds(30)));
+            await using (var db = Infra.OpenDb(cs))
+            {
+                var row = await db.OutboxMessages.AsNoTracking().SingleAsync(m => m.AggregateId == orderId);
+                messageId = row.Id;
+                Assert.Equal(OutboxStatus.Pending, row.Status);
+                Assert.NotNull(row.LockOwner);
+            }
+
+            Assert.False(api.HasExited);
+            api.Kill();
+            Assert.True(api.HasExited);
         }
 
-        // The event reached the consumer, but the outbox row was never marked published.
-        Assert.True(await EventuallyTrueAsync(async () => await PositionAsync(cs, "ACC-9", "XYZ") == 4m, TimeSpan.FromSeconds(30)));
         await using (var db = Infra.OpenDb(cs))
         {
-            var row = await db.OutboxMessages.AsNoTracking().SingleAsync(m => m.AggregateId == orderId);
+            var row = await db.OutboxMessages.AsNoTracking().SingleAsync(m => m.Id == messageId);
             Assert.Equal(OutboxStatus.Pending, row.Status);
-            Assert.NotNull(row.LockOwner);
+            Assert.Null(row.PublishedAt);
         }
 
-        // Restart the relay. After the lease expires it publishes the same message again.
-        await using var restarted = new ApiFactory { ConnectionString = cs, Suffix = suffix, LeaseSeconds = 5 };
-        _ = restarted.CreateClient();
-        var published = await EventuallyAsync(async () =>
+        // Start the API again without the delay. After the lease expires the relay publishes the same message again.
+        var restarted = TopologyEnv(suffix);
+        restarted["Outbox__LeaseSeconds"] = "5";
+        await using (var api = await ApiProcess.StartAsync(cs, Infra.RabbitMq, restarted))
         {
-            await using var db = Infra.OpenDb(cs);
-            return await db.OutboxMessages.AsNoTracking().FirstOrDefaultAsync(m => m.AggregateId == orderId && m.Status == OutboxStatus.Published);
-        }, TimeSpan.FromSeconds(40));
+            var published = await EventuallyAsync(async () =>
+            {
+                await using var db = Infra.OpenDb(cs);
+                return await db.OutboxMessages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId && m.Status == OutboxStatus.Published);
+            }, TimeSpan.FromSeconds(40));
+            Assert.NotNull(published.PublishedAt);
 
-        // Give a possible second delivery time to be consumed, then check it was applied once.
-        await Task.Delay(2000);
-        Assert.Equal(4m, await PositionAsync(cs, "ACC-9", "XYZ"));
-        await using var cdb = Infra.OpenConsumerDb(cs);
-        Assert.Equal(1, await cdb.InboxMessages.CountAsync(m => m.MessageId == published.Id));
-        Assert.Equal(1, crash.Count);
+            // The consumer must receive the redelivery; otherwise "applied once" proves nothing.
+            Assert.True(
+                await EventuallyTrueAsync(() => Task.FromResult(consumer.Output.Contains($"Duplicate delivery of message {messageId}", StringComparison.Ordinal)), TimeSpan.FromSeconds(30)),
+                "consumer did not log a duplicate delivery:" + Environment.NewLine + consumer.Output);
+
+            await Task.Delay(1000);
+            Assert.Equal(4m, await PositionAsync(cs, "ACC-9", "XYZ"));
+            await using var cdb = Infra.OpenConsumerDb(cs);
+            Assert.Equal(1, await cdb.InboxMessages.CountAsync(m => m.MessageId == messageId));
+        }
     }
 
     [Trait("Category", "Integration")]
     [Fact]
-    public async Task Broker_unavailable_order_is_accepted_and_published_after_recovery()
+    public async Task Broker_container_stopped_order_is_accepted_then_published_after_broker_starts_again()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         var suffix = Guid.NewGuid().ToString("N")[..8];
-        Guid orderId;
-        await using (var down = new ApiFactory { ConnectionString = cs, Suffix = suffix, RabbitMqUri = "amqp://127.0.0.1:1/" })
-        {
-            using var client = down.CreateAuthorizedClient();
-            orderId = await PlaceAsync(client, "m-down");
 
+        // A dedicated broker with a fixed host port, so the address stays the same after the restart.
+        var port = ApiProcess.FreePort();
+        var broker = new RabbitMqBuilder(ContainersFixture.RabbitMqImage)
+            .WithUsername("orderflow")
+            .WithPassword("broker-test")
+            .WithPortBinding(port, 5672)
+            .Build();
+        await broker.StartAsync();
+        try
+        {
+            var uri = $"amqp://orderflow:broker-test@127.0.0.1:{port}/";
+            var env = TopologyEnv(suffix);
+
+            await using var consumer = new ConsumerProcess();
+            await consumer.StartAsync(cs, uri, env);
+            await using var api = await ApiProcess.StartAsync(cs, uri, env);
+            using var client = api.CreateClient();
+
+            await broker.StopAsync();
+
+            var orderId = await PlaceAsync(client, "m-down");
             var failed = await EventuallyAsync(async () =>
             {
                 await using var db = Infra.OpenDb(cs);
@@ -191,26 +242,27 @@ public class MessagingIntegrationTests
             Assert.Null(failed.PublishedAt);
             Assert.False(string.IsNullOrEmpty(failed.LastError));
             Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/orders/{orderId}")).StatusCode);
+
+            await broker.StartAsync();
+            Assert.Equal(port, broker.GetMappedPublicPort(5672));
+
+            await EventuallyAsync(async () =>
+            {
+                await using var db = Infra.OpenDb(cs);
+                return await db.OutboxMessages.AsNoTracking().FirstOrDefaultAsync(m => m.AggregateId == orderId && m.Status == OutboxStatus.Published);
+            }, TimeSpan.FromSeconds(90));
+            Assert.True(await EventuallyTrueAsync(async () => await PositionAsync(cs, "ACC-9", "XYZ") == 4m, TimeSpan.FromSeconds(60)));
         }
-
-        await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = suffix };
-        _ = consumer.CreateClient();
-        await using var up = new ApiFactory { ConnectionString = cs, Suffix = suffix };
-        _ = up.CreateClient();
-
-        await EventuallyAsync(async () =>
+        finally
         {
-            await using var db = Infra.OpenDb(cs);
-            return await db.OutboxMessages.AsNoTracking().FirstOrDefaultAsync(m => m.AggregateId == orderId && m.Status == OutboxStatus.Published);
-        }, TimeSpan.FromSeconds(40));
-        Assert.True(await EventuallyTrueAsync(async () => await PositionAsync(cs, "ACC-9", "XYZ") == 4m, TimeSpan.FromSeconds(30)));
+            await broker.DisposeAsync();
+        }
     }
 
     [Trait("Category", "Integration")]
     [Fact]
     public async Task Dispatcher_gives_up_after_max_attempts_marks_failed_and_health_reports_degraded()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         await using (var db = Infra.OpenDb(cs))
         {
@@ -256,7 +308,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Claim_skips_rows_leased_by_another_relay_and_takes_rows_with_expired_lease()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         var leased = Guid.NewGuid();
         var expired = Guid.NewGuid();
@@ -282,7 +333,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Redelivered_message_does_not_change_the_position_twice()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = Guid.NewGuid().ToString("N")[..8] };
         _ = consumer.CreateClient();
@@ -322,7 +372,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Cancel_event_reverses_position_and_cancel_before_placed_is_not_applied()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = Guid.NewGuid().ToString("N")[..8] };
         _ = consumer.CreateClient();
@@ -353,7 +402,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Invalid_messages_are_rejected_by_the_projection()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = Guid.NewGuid().ToString("N")[..8] };
         _ = consumer.CreateClient();
@@ -376,7 +424,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Poison_message_on_the_queue_is_dead_lettered()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         var suffix = Guid.NewGuid().ToString("N")[..8];
         await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = suffix };
@@ -415,7 +462,6 @@ public class MessagingIntegrationTests
     [Fact]
     public async Task Cancel_flows_through_rabbitmq_and_returns_the_position_to_zero()
     {
-        Infra.RequireAvailable();
         var cs = await Infra.CreateDatabaseAsync();
         await using var api = new ApiFactory { ConnectionString = cs };
         await using var consumer = new ConsumerFactory { ConnectionString = cs, Suffix = api.Suffix };
@@ -428,17 +474,5 @@ public class MessagingIntegrationTests
         var cancel = await client.SendAsync(OrdersApiTests.Post($"/orders/{orderId}/cancel", null, "m-c2"));
         Assert.Equal(HttpStatusCode.OK, cancel.StatusCode);
         Assert.True(await EventuallyTrueAsync(async () => await PositionAsync(cs, "ACC-F", "FFF") == 0m, TimeSpan.FromSeconds(30)));
-    }
-
-    private sealed class CrashOnce : IOutboxCrashPoint
-    {
-        private int _count;
-        public int Count => Volatile.Read(ref _count);
-
-        public Task AfterPublishAsync(Guid messageId, CancellationToken ct)
-        {
-            Interlocked.Increment(ref _count);
-            throw new SimulatedRelayCrashException();
-        }
     }
 }

@@ -36,7 +36,6 @@ builder.Services.AddOptions<ApiKeyOptions>().BindConfiguration(ApiKeyOptions.Sec
 
 builder.Services.AddSingleton<RabbitMqEventPublisher>();
 builder.Services.AddSingleton<IEventPublisher>(sp => sp.GetRequiredService<RabbitMqEventPublisher>());
-builder.Services.AddSingleton<IOutboxCrashPoint, NoOutboxCrashPoint>();
 builder.Services.AddSingleton<OutboxDispatcher>();
 builder.Services.AddSingleton<IdempotencyCleanupService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<IdempotencyCleanupService>());

@@ -166,9 +166,9 @@ Implemented in this scaffold:
 
 Partial or different from the spec:
 
-- Integration tests use externally started PostgreSQL and RabbitMQ through environment variables, not Testcontainers.
-- The relay crash test simulates the crash with a test hook between the publisher confirm and marking the row, instead of killing the process.
-- Broker unavailability is tested by pointing the relay at a closed port and then starting a relay with the real broker, instead of stopping the broker container.
+- Integration tests use Testcontainers to start PostgreSQL and RabbitMQ. They need Docker.
+- The relay crash test kills a separate API process with SIGKILL. A test-only delay (`Outbox:TestOnlyDelayAfterPublishMs`, default 0) widens the window between the publisher confirm and marking the row, so the kill lands there.
+- The broker-down test stops a dedicated RabbitMQ container and starts it again on the same host port.
 - Failed outbox rows are visible through a health check; there are no metrics.
 - CI exists as a draft and has not run on GitHub, because no repository exists.
 
@@ -179,3 +179,16 @@ Planned:
 - Authentication and authorization.
 - Separate database users per service.
 - Metrics and tracing.
+
+## Docker Compose networking
+
+`compose.yaml` puts PostgreSQL, RabbitMQ, the API and the consumer on the default Compose bridge network and uses service names (`postgres`, `rabbitmq`). This is the intended setup and the one CI uses.
+
+On one development machine, containers on a newly created bridge network could not reach each other. Evidence collected there, without changing any firewall rule:
+
+- The nftables iptables backend shows FORWARD policy ACCEPT, with rules that allow traffic within each bridge.
+- iptables-legacy shows FORWARD policy DROP. It has ACCEPT rules for traffic within three older bridges, but none for newly created bridges.
+- `net.bridge.bridge-nf-call-iptables = 1`, so bridged traffic passes through iptables.
+- A container on a new user-defined bridge timed out connecting to PostgreSQL on the same bridge, and the legacy FORWARD DROP counter increased during the attempt. On an older bridge that has a legacy ACCEPT rule, and on the default docker0 bridge, the same check connected. Published ports were reachable from the host.
+
+So the failure comes from the host firewall on that machine, not from `compose.yaml`. No project change is needed for normal Docker hosts. On an affected host, the host administrator can fix the firewall, or the stack can be run with a host-network override outside the repository. The firewall was not changed.

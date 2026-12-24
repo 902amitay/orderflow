@@ -4,6 +4,11 @@ All notable changes to this project are recorded here.
 
 ## [Unreleased]
 
+### Changed
+
+- Integration tests start PostgreSQL and RabbitMQ with Testcontainers.
+- The relay crash test kills a separate API process, and the broker-down test stops and restarts a RabbitMQ container.
+
 ### Added
 
 - Initial scaffold: order-entry API (`POST /orders`, `GET /orders/{id}`, `POST /orders/{id}/cancel`) with `Idempotency-Key`.

@@ -8,6 +8,7 @@ using OrderFlow.Api.Orders;
 
 namespace OrderFlow.Api.Tests;
 
+[Collection(ContainersGroup.Name)]
 public class OrdersApiTests : IAsyncLifetime, IDisposable
 {
     private string _cs = string.Empty;
@@ -20,7 +21,6 @@ public class OrdersApiTests : IAsyncLifetime, IDisposable
 
     public async Task InitializeAsync()
     {
-        Infra.RequireAvailable();
         _cs = await Infra.CreateDatabaseAsync();
         // Relay off: these tests check what the request commits, before anything is published.
         _factory = new ApiFactory { ConnectionString = _cs, OutboxEnabled = false };
@@ -310,10 +310,10 @@ public class OrdersApiTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task Configured_api_key_is_enforced_and_health_stays_open()
     {
-        await using var factory = new ApiFactory { ConnectionString = _cs, OutboxEnabled = false, ApiKey = "test-api-key-0123456789" };
+        await using var factory = new ApiFactory { ConnectionString = _cs, OutboxEnabled = false, ApiKey = "test-api-key-0123456789" }; // gitleaks:allow -- dummy key used only inside this test
         using var anonymous = factory.CreateClient();
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.SendAsync(Post("/orders", Body, "k-auth"))).StatusCode);
-        anonymous.DefaultRequestHeaders.Add("X-Api-Key", "test-api-key-0123456789");
+        anonymous.DefaultRequestHeaders.Add("X-Api-Key", "test-api-key-0123456789"); // gitleaks:allow -- dummy key used only inside this test
         Assert.Equal(HttpStatusCode.Created, (await anonymous.SendAsync(Post("/orders", Body, "k-auth"))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await anonymous.GetAsync("/health/live")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await anonymous.GetAsync("/health/ready")).StatusCode);

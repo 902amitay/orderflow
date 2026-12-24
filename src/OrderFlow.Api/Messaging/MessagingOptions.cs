@@ -46,4 +46,11 @@ public sealed class OutboxOptions
 
     [Range(1, 300)]
     public int PublishTimeoutSeconds { get; set; } = 10;
+
+    /// <summary>
+    /// Test-only: wait this many milliseconds after the publisher confirm and before marking the row
+    /// published, so a test can kill the relay in that window. Keep 0 outside tests.
+    /// </summary>
+    [Range(0, 600_000)]
+    public int TestOnlyDelayAfterPublishMs { get; set; }
 }

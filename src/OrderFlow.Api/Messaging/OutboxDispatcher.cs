@@ -16,8 +16,7 @@ public sealed partial class OutboxDispatcher(
     IEventPublisher publisher,
     IOptions<OutboxOptions> options,
     TimeProvider clock,
-    ILogger<OutboxDispatcher> logger,
-    IOutboxCrashPoint crashPoint) : BackgroundService
+    ILogger<OutboxDispatcher> logger) : BackgroundService
 {
     private readonly Guid _instanceId = Guid.NewGuid();
 
@@ -80,7 +79,13 @@ public sealed partial class OutboxDispatcher(
             try
             {
                 await publisher.PublishAsync(new OutgoingEvent(m.Id, m.Type, m.RoutingKey, m.Payload, m.OccurredAt), ct);
-                await crashPoint.AfterPublishAsync(m.Id, ct);
+                if (o.TestOnlyDelayAfterPublishMs > 0)
+                {
+                    // Test-only window: lets a test kill this process after the broker confirmed the
+                    // message and before the row is marked published. Default is 0 (no delay).
+                    await Task.Delay(TimeSpan.FromMilliseconds(o.TestOnlyDelayAfterPublishMs), clock, ct);
+                }
+
                 m.Status = OutboxStatus.Published;
                 m.PublishedAt = clock.GetUtcNow();
                 m.LastError = null;
@@ -88,11 +93,6 @@ public sealed partial class OutboxDispatcher(
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 // Leave the lease; it expires and another pass retries.
-                throw;
-            }
-            catch (SimulatedRelayCrashException)
-            {
-                // Simulated crash after the confirm: the row stays leased and is retried when the lease expires.
                 throw;
             }
             catch (Exception ex)
@@ -153,19 +153,3 @@ public sealed partial class OutboxDispatcher(
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 }
 
-/// <summary>
-/// Hook between a confirmed publish and marking the row published. The default does nothing.
-/// Tests replace it to simulate a relay crash in that window.
-/// </summary>
-public interface IOutboxCrashPoint
-{
-    Task AfterPublishAsync(Guid messageId, CancellationToken ct);
-}
-
-/// <summary>Thrown by a test crash point to simulate the relay dying after publishing.</summary>
-public sealed class SimulatedRelayCrashException() : Exception("Simulated relay crash after publish.");
-
-public sealed class NoOutboxCrashPoint : IOutboxCrashPoint
-{
-    public Task AfterPublishAsync(Guid messageId, CancellationToken ct) => Task.CompletedTask;
-}

@@ -49,39 +49,9 @@ jobs:
           fi
 
   integration:
-    name: Integration (PostgreSQL + RabbitMQ)
+    name: Integration (Testcontainers: PostgreSQL + RabbitMQ)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:17.12-alpine3.24
-        env:
-          # Throwaway credentials for an ephemeral CI container; not a secret and used nowhere else.
-          POSTGRES_USER: orderflow_ci
-          POSTGRES_PASSWORD: ci-throwaway
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U orderflow_ci"
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 30
-      rabbitmq:
-        image: rabbitmq:4-alpine
-        env:
-          # Throwaway credentials for an ephemeral CI container; not a secret and used nowhere else.
-          RABBITMQ_DEFAULT_USER: orderflow_ci
-          RABBITMQ_DEFAULT_PASS: ci-throwaway
-        ports:
-          - 5672:5672
-        options: >-
-          --health-cmd "rabbitmq-diagnostics -q ping"
-          --health-interval 5s
-          --health-timeout 10s
-          --health-retries 30
-    env:
-      ORDERFLOW_TEST_POSTGRES: Host=127.0.0.1;Port=5432;Username=orderflow_ci;Password=ci-throwaway;Database=postgres # gitleaks:allow
-      ORDERFLOW_TEST_RABBITMQ: amqp://orderflow_ci:ci-throwaway@127.0.0.1:5672/ # gitleaks:allow
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +63,7 @@ jobs:
         run: dotnet restore OrderFlow.slnx && dotnet tool restore
       - name: Build
         run: dotnet build OrderFlow.slnx -c Release --no-restore
-      - name: All tests (unit + integration); integration tests fail if the services are missing
+      - name: All tests (unit + integration); Testcontainers starts PostgreSQL and RabbitMQ through Docker
         run: dotnet test OrderFlow.slnx -c Release --no-build --logger "console;verbosity=normal" --logger "trx;LogFilePrefix=integration"
       - name: EF Core models match migrations
         run: |
