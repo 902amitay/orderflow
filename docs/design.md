@@ -162,7 +162,7 @@ Implemented in this scaffold:
 - Separate consumer service with inbox table, positions, dead-letter queue.
 - Docker Compose for PostgreSQL, RabbitMQ with management UI, API and consumer; `.http` examples.
 - Unit tests and integration tests against real PostgreSQL and RabbitMQ containers.
-- MIT license, CI workflow draft, Dependabot, CONTRIBUTING, SECURITY, CHANGELOG.
+- MIT license, CI on GitHub Actions, Dependabot, CONTRIBUTING, SECURITY, CHANGELOG.
 
 Partial or different from the spec:
 
